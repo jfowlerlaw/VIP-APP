@@ -413,7 +413,7 @@ async function handleApi(req, res, url) {
     const body = await readJsonBody(req);
     const signup = normalizeSignup(body);
     if (!signup) {
-      sendJson(res, 400, { message: "Enter your name, a valid email, and your full mailing address: street, city, state/province, ZIP/postal code, and country. Check the ZIP/postal code and any optional phone number." });
+      sendJson(res, 400, { message: "Enter your name and a valid email. Check any optional phone or mailing address fields you entered." });
       return;
     }
     if (signup.email === reviewEmail) {
@@ -2275,9 +2275,9 @@ function normalizeMailingAddress(body) {
   const state = isUnitedStates && rawState.length === 2 ? rawState.toUpperCase() : rawState;
   let postalCode = field("postalCode").toUpperCase();
   if (isUnitedStates && /^\d{9}$/.test(postalCode)) postalCode = `${postalCode.slice(0, 5)}-${postalCode.slice(5)}`;
-  if (!addressLine1 || addressLine1.length > 200 || addressLine2.length > 200 ||
-      !city || city.length > 100 || !state || state.length > 100 || !country || country.length > 100 ||
-      !postalCode || postalCode.length > 20 || (isUnitedStates && !/^\d{5}(?:-\d{4})?$/.test(postalCode))) return null;
+  if (addressLine1.length > 200 || addressLine2.length > 200 ||
+      city.length > 100 || state.length > 100 || country.length > 100 ||
+      postalCode.length > 20 || (isUnitedStates && postalCode && !/^\d{5}(?:-\d{4})?$/.test(postalCode))) return null;
   return { addressLine1, addressLine2, city, state, postalCode, country };
 }
 
@@ -2325,7 +2325,7 @@ function normalizeProfilePatch(member, body) {
   const addressChanged = mailingFieldNames.some((key) => key in body && cleanMemberField(body[key]) !== cleanMemberField(member[key]));
   if (addressChanged) {
     const address = normalizeMailingAddress(Object.fromEntries(mailingFieldNames.map((key) => [key, body[key] ?? member[key] ?? ""])));
-    if (!address) return invalid("Enter a full mailing address: street, city, state/province, ZIP/postal code, and country.");
+    if (!address) return invalid("Check the optional mailing address fields and ZIP/postal code, or leave them blank.");
     Object.assign(patch, address);
   }
   if ("preferences" in body) {

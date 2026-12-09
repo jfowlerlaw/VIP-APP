@@ -80,12 +80,34 @@ test("profile validation is atomic, rejects duplicate phones, and does not allow
   for (const body of [null, [], { firstName: "" }, { firstName: {} }, { lastName: "X".repeat(101) },
     { cardName: "X".repeat(202) }, { phone: {} }, { phone: "abc" }, { phone: "123" }, { phone: "1".repeat(16) },
     { firstName: "Should not save", email: "new@example.com" }, { preferences: { smsAlerts: "yes" } },
-    { ...address, postalCode: "bad" }, { addressLine1: "123 Test St" }, { ...address, city: "" }, { country: {} }]) {
+    { ...address, postalCode: "bad" }, { addressLine1: "A".repeat(201) }, { ...address, city: "A".repeat(101) }, { country: {} }]) {
     assert.equal((await request(server, "/api/profile", { token, body })).status, 400, JSON.stringify(body));
     assert.deepEqual((await me(server, token).then((r) => r.json())).member, original);
   }
   assert.equal((await request(server, "/api/profile", { token, body: { phone: "4075550199", firstName: "Must not save" } })).status, 409);
   assert.deepEqual((await me(server, token).then((r) => r.json())).member, original);
+});
+
+test("members can clear or partially update an optional address and save other profile details", async (t) => {
+  const server = await startTestServer();
+  t.after(server.close);
+  const session = await signInMember(server.origin);
+  const token = session.sessionToken;
+  assert.equal((await request(server, "/api/profile", { token, body: address })).status, 200);
+  const blankAddress = Object.fromEntries(Object.keys(address).map((field) => [field, ""]));
+  const cleared = await request(server, "/api/profile", { token, body: { ...blankAddress, firstName: "Alex" } });
+  assert.equal(cleared.status, 200);
+  const result = await cleared.json();
+  assert.equal(result.member.firstName, "Alex");
+  for (const field of Object.keys(address)) assert.equal(result.member[field], "");
+  const reloaded = (await me(server, token).then((r) => r.json())).member;
+  for (const field of Object.keys(address)) assert.equal(reloaded[field], "");
+  const partial = await request(server, "/api/profile", { token, body: { city: "Tampa" } });
+  assert.equal(partial.status, 200);
+  assert.equal((await partial.json()).member.city, "Tampa");
+  const renamed = await request(server, "/api/profile", { token, body: { firstName: "Alexandra", lastName: "Mitchell", city: "Tampa" } });
+  assert.equal(renamed.status, 200);
+  assert.equal((await renamed.json()).member.firstName, "Alexandra");
 });
 
 test("verified email changes send to the new mailbox, notify the old one, rotate sessions, and invalidate old codes", async (t) => {

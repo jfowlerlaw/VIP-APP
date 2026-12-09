@@ -449,6 +449,10 @@ img {
   font-weight: 800;
 }
 
+.signup-mailing-address > .signup-address {
+  margin: 0 0 16px;
+}
+
 .auth-switch {
   display: flex;
   flex-wrap: wrap;

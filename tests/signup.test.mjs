@@ -69,7 +69,7 @@ test("sign-up activates only after email verification, persists an ordinary memb
   assert.equal((await fetch(server.origin + "/api/me")).status, 401);
 });
 
-test("sign-up requires a complete address but allows omitted phone and unit", async (t) => {
+test("sign-up validates identity and supplied optional contact details", async (t) => {
   const server = await startTestServer();
   t.after(server.close);
   for (const invalid of [null, [], {}, { ...signup, firstName: " " }, { ...signup, lastName: {} },
@@ -77,7 +77,7 @@ test("sign-up requires a complete address but allows omitted phone and unit", as
     { ...signup, firstName: "A".repeat(101) }, { ...signup, city: "A".repeat(101) },
     { ...signup, phone: "abc" }, { ...signup, phone: "123" }, { ...signup, phone: "1".repeat(16) }, { ...signup, phone: {} },
     ...["addressLine1", "city", "state", "postalCode", "country"].flatMap((field) => [
-      { ...signup, [field]: undefined }, { ...signup, [field]: " " }, { ...signup, [field]: {} },
+      { ...signup, [field]: {} },
     ]), { ...signup, addressLine1: "A".repeat(201) }, { ...signup, addressLine2: "A".repeat(201) },
     { ...signup, state: "A".repeat(101) }, { ...signup, country: "A".repeat(101) },
     { ...signup, postalCode: "ABC" }, { ...signup, postalCode: "1234" }, { ...signup, postalCode: "12345-678" }]) {
@@ -93,6 +93,38 @@ test("sign-up requires a complete address but allows omitted phone and unit", as
   assert.equal(member.phone, "");
   assert.equal(member.addressLine2, "");
   assert.equal(member.city, "Orlando");
+});
+
+test("sign-up accepts omitted, blank and partial optional addresses without restricting membership", async (t) => {
+  const server = await startTestServer();
+  t.after(server.close);
+  const cases = [{}, Object.fromEntries(addressFields.map((field) => [field, ""])),
+    Object.fromEntries(addressFields.map((field) => [field, "  "])), { country: "United States" }, { city: "Orlando" }];
+  for (const [index, address] of cases.entries()) {
+    const details = { firstName: "New", lastName: "Member", email: `optional${index}@example.com`, ...address };
+    const start = await request(server, "/api/signup/start", details);
+    assert.equal(start.status, 200);
+    const claim = await start.json();
+    assert.ok(claim.claimToken);
+    const verified = await verify(server, claim);
+    assert.equal(verified.status, 200);
+    const { member, sessionToken, createdAccount } = await verified.json();
+    assert.equal(createdAccount, true);
+    assert.equal(member.status, "Active");
+    assert.equal(member.phone, "");
+    const saved = (await members(server)).find((item) => item.id === member.id);
+    const me = await fetch(server.origin + "/api/me", { headers: { Authorization: `Bearer ${sessionToken}` } }).then((r) => r.json());
+    for (const field of addressFields) {
+      const expected = (address[field] || "").trim();
+      assert.equal(member[field], expected);
+      assert.equal(saved[field], expected);
+      assert.equal(me.member[field], expected);
+    }
+    assert.equal((await signInMember(server.origin, details.email, details.lastName)).member.id, member.id);
+    for (const endpoint of ["/api/perks", "/api/events", "/api/notifications"]) {
+      assert.equal((await fetch(server.origin + endpoint, { headers: { Authorization: `Bearer ${sessionToken}` } })).status, 200);
+    }
+  }
 });
 
 test("sign-up normalizes mailing fields, preserves ZIP leading zeros, and accepts international postal codes", async (t) => {
@@ -150,6 +182,10 @@ test("Supabase maps all mailing fields on create and read, while unrelated membe
   const updated = await db.updateMember(member.id, { addressLine1: "456 Test Road", addressLine2: "", city: "Tampa", state: "FL", postalCode: "33602", country: "United States" });
   assert.deepEqual(calls.at(-1).body, { address_line1: "456 Test Road", address_line2: "", city: "Tampa", state: "FL", postal_code: "33602", country: "United States" });
   assert.equal(updated.addressLine1, "456 Test Road");
+  const noAddress = await db.createMember({ id: "member-no-address", name: "New Member", email: "new@example.com", status: "Active" });
+  for (const field of ["address_line1", "address_line2", "state", "postal_code", "country"]) assert.equal(calls.at(-1).body[field], "");
+  for (const field of addressFields) assert.equal(noAddress[field], "");
+  for (const field of addressFields) assert.equal((await db.getMemberById(noAddress.id))[field], "");
 });
 
 test("sign-up cannot duplicate or overwrite existing or paused VIPs by email or phone", async (t) => {

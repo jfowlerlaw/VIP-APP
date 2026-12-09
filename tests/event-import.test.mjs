@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import vm from "node:vm";
 import { gzipSync, deflateSync, brotliCompressSync } from "node:zlib";
 import { publicEventUrl, isPublicAddress, resolvePublicAddress, parseEventPage, fetchEventPage, importEvent } from "../event-import.mjs";
@@ -308,8 +309,9 @@ test("client fills a start date/time without an end and removes only a previousl
 });
 
 test("API saves a known start with no end, retains it on edits, and still validates supplied endings", async () => {
-  const server = await startTestServer();
+  const server = await startTestServer({ mockClock: true });
   try {
+    await writeFile(join(server.directory, "clock-offset"), String(Date.parse("2026-11-20T12:00:00Z") - Date.now()));
     const request = (path, method, body, cookie) => fetch(server.origin + path, { method, headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
     const login = await request('/api/admin/login', 'POST', { password: 'local-feature-test' });
     const cookie = login.headers.get('set-cookie').split(';')[0];

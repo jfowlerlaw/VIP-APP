@@ -214,6 +214,21 @@ test("member pages omit the header logo while keeping the splash and VIP card ar
   assert.equal(page("[data-directions-dialog]").attr("aria-labelledby"), "directions-heading");
 });
 
+test("signup and profile label mailing addresses as optional and never require mailing fields", async () => {
+  const page = load(await readFile(new URL("../index.html", import.meta.url), "utf8"));
+  const signup = page("[data-signup-form]");
+  assert.deepEqual(signup.find("[required]").map((_, input) => page(input).attr("name")).get(), ["firstName", "lastName", "email"]);
+  const optionalAddress = signup.find(".signup-mailing-address");
+  assert.match(optionalAddress.find("summary").text(), /Mailing address \(optional\)/);
+  assert.equal(optionalAddress.is("[open]"), false);
+  assert.equal(optionalAddress.find("input").length, 6);
+  assert.equal(optionalAddress.find("input[required]").length, 0);
+  assert.equal(signup.find('[name="country"]').attr("value") ?? "", "");
+  const profile = page("[data-profile-form] .signup-address");
+  assert.equal(profile.find("legend").text(), "Mailing address (optional)");
+  assert.equal(profile.find("input[required]").length, 0);
+});
+
 test("perks keep long titles separate from actions and omit unconfigured filler", (t) => {
   const c = client(t, success, { perks: true });
   c.context.perks = [{ title: "Get a FREE Vehicle Registration Holder", description: "  ", note: "", icon: "gift",
@@ -758,7 +773,7 @@ test("existing members keep email and last-name sign-in; offline signup cannot p
   assert.equal(claim.values.identity, "AVERY@example.com");
 });
 
-test("sign-up mode shares email verification, saves the session, and resets to sign-in on logout", async (t) => {
+test("sign-up without optional contact details verifies email, saves the session, and resets to sign-in on logout", async (t) => {
   const calls = [];
   let wrongCode = true;
   const c = client(t, async (path, options) => {
@@ -775,7 +790,7 @@ test("sign-up mode shares email verification, saves the session, and resets to s
   assert.equal(c.elements["[data-claim-form]"].hidden, true);
   assert.equal(c.elements["[data-auth-title]"].textContent, "Join Moe VIP");
   signup.values = { firstName: "New", lastName: "Member", email: "new@example.com", phone: "",
-    addressLine1: "123 Example Street", addressLine2: "Apt 4B", city: "Orlando", state: "FL", postalCode: "32801", country: "United States" };
+    addressLine1: "", addressLine2: "", city: "", state: "", postalCode: "", country: "" };
   await submitAuth(signup);
   assert.equal(calls[0].path, "/api/signup/start");
   assert.deepEqual(calls[0].body, signup.values);
