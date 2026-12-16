@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 
-export async function startTestServer({ showCodes = true, mailStatus = null, mockClock = false, reviewCode = "", eventFixture = false } = {}) {
+export async function startTestServer({ showCodes = true, mailStatus = null, mockClock = false, reviewCode = "", eventFixture = false, memberFixture = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "vip-features-"));
   if (mockClock) await writeFile(join(directory, "clock-offset"), "0");
   for (const file of ["server.mjs", "database.mjs", "event-calendar.mjs", "event-import.mjs", "index.html", "styles.css", "app.js", "admin.html", "admin.css", "admin.js", "admin-event-import.js", "assets"]) {
@@ -13,10 +13,11 @@ export async function startTestServer({ showCodes = true, mailStatus = null, moc
   await symlink(new URL("../node_modules", import.meta.url), join(directory, "node_modules"), "dir");
   const hooks = mailStatus !== null || mockClock ? ["--import", new URL("./server-test-hooks.mjs", import.meta.url).href] : [];
   if (eventFixture) hooks.push("--import", new URL("./server-event-import-hooks.mjs", import.meta.url).href);
+  if (memberFixture) hooks.push("--import", new URL("./server-member-fixture-hooks.mjs", import.meta.url).href);
   const child = spawn(process.execPath, [...hooks, "server.mjs"], {
     cwd: directory,
     env: { ...process.env, PORT: "0", HOST: "127.0.0.1", NODE_ENV: "test",
-      SUPABASE_URL: "", SUPABASE_SECRET_KEY: "", SUPABASE_SERVICE_KEY: "", SUPABASE_SERVICE_ROLE_KEY: "",
+      SUPABASE_URL: memberFixture ? "https://member-fixture.example" : "", SUPABASE_SECRET_KEY: memberFixture ? "test-only" : "", SUPABASE_SERVICE_KEY: "", SUPABASE_SERVICE_ROLE_KEY: "",
       SENDGRID_API_KEY: mailStatus === null ? "" : "test-key", VIP_FROM_EMAIL: "vip@example.com",
       VIP_TEST_MAIL_STATUS: mailStatus === null ? "" : String(mailStatus), VIP_TEST_MAIL_LOG: join(directory, "mail.jsonl"),
       VIP_TEST_CLOCK_FILE: mockClock ? join(directory, "clock-offset") : "",

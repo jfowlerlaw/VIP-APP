@@ -73,10 +73,17 @@ export function createDatabase({ rootDir, seedDatabase }) {
       return db.members;
     }
 
-    const rows = await supabaseRequest("vip_members", {
-      query: queryString({ select: "*", order: "created_at.desc" }),
-    });
-    return rows.map(memberFromRow);
+    const members = [];
+    const pageSize = 500;
+    // Supabase caps each response; sign-in and import checks need the entire list.
+    for (let offset = 0; ; offset += pageSize) {
+      const rows = await supabaseRequest("vip_members", {
+        query: queryString({ select: "*", order: "created_at.desc,id.desc", limit: String(pageSize), offset: String(offset) }),
+      });
+      members.push(...rows.map(memberFromRow));
+      if (rows.length < pageSize) break;
+    }
+    return members;
   }
 
   async function getMemberById(id) {
