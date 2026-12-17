@@ -222,3 +222,19 @@ Pages requiring JavaScript, a login, or bot verification may need manual entry; 
 Import requests require an admin session. Fetches accept only public HTTP(S) destinations, validate DNS and each redirect, pin approved DNS results to sockets, and bound response size and duration. Page scripts are not executed and cookies are not forwarded. The imported graphic URL is also checked for a public destination before being returned.
 
 No SQL migration or new iPhone build is needed for this admin-only feature. Render must install dependencies before starting the server. The Blueprint uses `npm ci --omit=dev && node --check server.mjs`; use that Build Command for manually configured services too.
+
+## Production Security
+
+Public downloads are restricted to the app's entry pages, scripts, styles, and supported assets. Backend source, database snapshots, dotfiles, package metadata, and public-looking symlinks are not downloadable.
+
+Production requires an explicitly configured `VIP_ADMIN_PASSWORD`, never logs that password, and uses Secure/HttpOnly session cookies. Admin logout revokes the server session immediately. Rotate the existing admin password in Render after deploying this update because earlier versions printed it into startup logs; never paste the password into chat or commit it.
+
+Verification emails are limited to three sign-in requests per member in 15 minutes, including requests using different email casing or phone matching. Verified email changes start a new send allowance for the new inbox. Sign-in/sign-up lookups are limited to 120 requests per client in 15 minutes. Admin login allows ten consecutive attempts per client and 100 total attempts per 15 minutes; successful login resets that client's failure count. Legacy password login also has per-client and per-account limits. Rejected requests return HTTP 429 with Retry-After, and health checks and existing member sessions remain available.
+
+Local connections ignore forwarded client-IP headers. Render uses the Cloudflare-overwritten client-IP header, with a conservative forwarded-address fallback. Other reverse-proxy deployments must set `VIP_TRUST_PROXY_HOPS` to the exact number of trusted hops and prevent direct access to the origin. These counters are in memory on the current single server; use a shared limiter store before scaling to multiple instances. Counters and admin sessions reset on restart; ordinary persisted member sessions remain valid.
+
+The iOS security update uses Capacitor 8.7.0 in npm and Swift Package Manager, retaining iOS 15 support and the existing push plugin. The next release is 1.0.2, build 14. Run `npm run cap:sync` before archiving. Deploying Render alone cannot update the installed native framework; members need the new App Store build.
+
+`npm test` includes regression checks for private files and symlinks, code-email limits, spoofed proxy headers, admin/password throttling, session revocation, production cookies, and credential logging. No SQL migration is needed for these fixes.
+
+The remaining moderate runtime dependency advisories concern CSS selector parsing/serialization inside Cheerio's dependencies. Event import uses application-defined selector strings, not selectors supplied by event pages or users. Development-only tool dependencies also have advisories; they are excluded from Render with `--omit=dev` and are not shipped as JavaScript dependencies in the iOS app. Do not force-downgrade Cheerio or introduce incompatible major-version overrides merely to hide an audit warning.

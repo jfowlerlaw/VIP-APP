@@ -13,13 +13,13 @@
     "cap:open:ios": "npm run cap:sync && npx cap open ios"
   },
   "dependencies": {
-    "@capacitor/core": "^8.4.2",
-    "@capacitor/ios": "^8.4.2",
+    "@capacitor/core": "8.7.0",
+    "@capacitor/ios": "8.7.0",
     "cheerio": "^1.2.0",
     "ipaddr.js": "^2.5.0",
     "vip-push-notifications": "file:plugins/vip-push-notifications"
   },
   "devDependencies": {
-    "@capacitor/cli": "^8.4.2"
+    "@capacitor/cli": "8.7.0"
   }
 }

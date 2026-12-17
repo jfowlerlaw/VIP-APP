@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import http2 from "node:http2";
-import { stat } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { createReadStream, existsSync, readFileSync } from "node:fs";
 import { extname, join, normalize, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,10 +9,15 @@ import { promisify } from "node:util";
 import { createDatabase } from "./database.mjs";
 import { buildEventCalendar } from "./event-calendar.mjs";
 import { importEvent, EventImportError } from "./event-import.mjs";
+import ipaddr from "ipaddr.js";
 
 const rootDir = fileURLToPath(new URL(".", import.meta.url));
 loadLocalEnv();
 
+const productionMode = process.env.NODE_ENV === "production" || process.env.RENDER === "true";
+if (productionMode && !String(process.env.VIP_ADMIN_PASSWORD || "").trim()) {
+  throw new Error("Set VIP_ADMIN_PASSWORD to a private password before starting production.");
+}
 const scryptAsync = promisify(scrypt);
 const port = Number(process.env.PORT || process.argv.at(2) || 8787);
 const host = process.env.HOST || "127.0.0.1";
@@ -25,6 +30,10 @@ const pendingEmailChanges = new Map();
 const accountDeletionSendLimits = new Map();
 const pendingAccountDeletions = new Map();
 const reviewSignInLimits = new Map();
+const authRequestLimits = new Map();
+const claimSendLimits = new Map();
+const adminLoginLimits = new Map();
+const passwordLoginLimits = new Map();
 const reviewEmail = "reviewer@moevip.example";
 const reviewCode = String(process.env.VIP_REVIEW_CODE || "").trim();
 if (reviewCode && !/^\d{6}$/.test(reviewCode)) throw new Error("VIP_REVIEW_CODE must be a private six-digit code, or empty to disable App Review access.");
@@ -67,6 +76,10 @@ const mimeTypes = {
   ".ico": "image/x-icon",
   ".md": "text/markdown; charset=utf-8",
 };
+const publicEntryFiles = new Set([
+  "/index.html", "/admin.html", "/styles.css", "/admin.css", "/app.js", "/admin.js", "/admin-event-import.js",
+]);
+const publicAssetExtensions = new Set([".js", ".css", ".png", ".jpg", ".jpeg", ".webp", ".svg", ".ico", ".woff", ".woff2"]);
 
 const seedDatabase = {
   members: [
@@ -251,11 +264,19 @@ server.listen(port, host, () => {
   if (host !== "127.0.0.1") {
     console.log(`Network host enabled on ${host}:${port}`);
   }
-  console.log(`Local admin password: ${adminPassword()}`);
 });
 
 async function handleApi(req, res, url) {
   const route = `${req.method} ${url.pathname}`;
+
+  if (["POST /api/claim/start", "POST /api/signup/start"].includes(route)) {
+    const retryAfter = reserveRateLimit(authRequestLimits, [[clientAddress(req), 120]]);
+    if (retryAfter) {
+      res.setHeader("Retry-After", String(retryAfter));
+      sendJson(res, 429, { message: "Too many sign-in requests. Please wait 15 minutes before trying again." });
+      return;
+    }
+  }
 
   if (route === "GET /api/health") {
     sendJson(res, 200, { ok: true, mode: "vip-beta", database: vipDb.mode });
@@ -364,7 +385,7 @@ async function handleApi(req, res, url) {
     let member;
     if (reviewLogin) {
       if (reviewCode && lastName.trim().toLowerCase() === "review") {
-        const retryAfter = reserveVerificationEmail(reviewSignInLimits, [["all", 30]]);
+        const retryAfter = reserveRateLimit(reviewSignInLimits, [["all", 30]]);
         if (retryAfter) {
           res.setHeader("Retry-After", String(retryAfter));
           sendJson(res, 429, { message: "Too many App Review sign-in requests. Please wait 15 minutes before trying again." });
@@ -387,6 +408,14 @@ async function handleApi(req, res, url) {
     removeExpiredClaims();
     const claimToken = token();
     const code = verificationCodeForMember(member);
+    if (!reviewLogin) {
+      const retryAfter = reserveRateLimit(claimSendLimits, [[member.id, 3]]);
+      if (retryAfter) {
+        res.setHeader("Retry-After", String(retryAfter));
+        sendJson(res, 429, { message: "Too many verification code requests. Use a code already sent, or wait 15 minutes before requesting another." });
+        return;
+      }
+    }
     pendingClaims.set(claimToken, {
       code,
       memberId: member.id,
@@ -398,6 +427,11 @@ async function handleApi(req, res, url) {
       console.log(`[vip beta] Verification code for ${member.name}: ${code}`);
     }
     const email = await sendVerificationEmail({ member, code });
+    if (!mailReady(email) && !showDevCodes()) {
+      pendingClaims.delete(claimToken);
+      sendJson(res, 502, { message: "The verification email could not be sent. Please try again later or email vip@justcallmoe.com for help." });
+      return;
+    }
 
     sendJson(res, 200, {
       claimToken,
@@ -521,6 +555,15 @@ async function handleApi(req, res, url) {
     const failedLoginMessage =
       "Email or password did not match. If you have not created a password yet, use Email code first.";
 
+    const address = clientAddress(req);
+    const emailKey = `email:${email.slice(0, 320)}`;
+    const retryAfter = reserveRateLimit(passwordLoginLimits, [[`ip:${address}`, 30], [emailKey, 10]]);
+    if (retryAfter) {
+      res.setHeader("Retry-After", String(retryAfter));
+      sendJson(res, 429, { message: "Too many password attempts. Use Email code, or wait 15 minutes before trying again." });
+      return;
+    }
+
     if (!email.includes("@") || password.length === 0) {
       sendJson(res, 400, { message: "Enter your email and password." });
       return;
@@ -542,6 +585,9 @@ async function handleApi(req, res, url) {
       sendJson(res, 401, { message: failedLoginMessage });
       return;
     }
+
+    passwordLoginLimits.delete(`ip:${address}`);
+    passwordLoginLimits.delete(emailKey);
 
     const sessionToken = await createMemberSession(req, res, member.id);
     sendJson(res, 200, { member: publicMember(member), sessionToken });
@@ -607,7 +653,7 @@ async function handleApi(req, res, url) {
         sendJson(res, 409, { message: "Your email is being updated. Please wait." });
         return;
       }
-      const retryAfter = reserveVerificationEmail(emailChangeSendLimits, [[`member:${member.id}`, 3], [`email:${email}`, 3], ["all", 100]]);
+      const retryAfter = reserveRateLimit(emailChangeSendLimits, [[`member:${member.id}`, 3], [`email:${email}`, 3], ["all", 100]]);
       if (retryAfter) {
         res.setHeader("Retry-After", String(retryAfter));
         sendJson(res, 429, { message: "Too many email-change code requests. Please wait 15 minutes before trying again." });
@@ -713,7 +759,7 @@ async function handleApi(req, res, url) {
         sendJson(res, 409, { message: "Your account is being deleted. Please wait." });
         return;
       }
-      const retryAfter = reserveVerificationEmail(accountDeletionSendLimits, [[member.id, 3], ["all", 100]]);
+      const retryAfter = reserveRateLimit(accountDeletionSendLimits, [[member.id, 3], ["all", 100]]);
       if (retryAfter) {
         res.setHeader("Retry-After", String(retryAfter));
         sendJson(res, 429, { message: "Too many deletion code requests. Please wait 15 minutes before trying again." });
@@ -953,10 +999,22 @@ async function handleApi(req, res, url) {
   }
 
   if (route === "POST /api/admin/login") {
+    const address = clientAddress(req);
+    const retryAfter = reserveRateLimit(adminLoginLimits, [[`ip:${address}`, 10], ["all", 100]]);
+    if (retryAfter) {
+      res.setHeader("Retry-After", String(retryAfter));
+      sendJson(res, 429, { message: "Too many admin sign-in attempts. Please wait 15 minutes before trying again." });
+      return;
+    }
     const body = await readJsonBody(req);
     if (!safeEqual(String(body.password || ""), adminPassword())) {
       sendJson(res, 401, { message: "Incorrect admin password." });
       return;
+    }
+
+    adminLoginLimits.delete(`ip:${address}`);
+    for (const [key, session] of adminSessions) {
+      if (session.expiresAt <= Date.now()) adminSessions.delete(key);
     }
 
     const sessionToken = token();
@@ -966,12 +1024,14 @@ async function handleApi(req, res, url) {
     setCookie(res, "vip_admin", sessionToken, {
       maxAge: 60 * 60 * 12,
       httpOnly: true,
+      secure: productionMode,
     });
     sendJson(res, 200, { ok: true });
     return;
   }
 
   if (route === "POST /api/admin/logout") {
+    adminSessions.delete(parseCookies(req).vip_admin);
     clearCookie(res, "vip_admin");
     sendJson(res, 200, { ok: true });
     return;
@@ -1462,27 +1522,41 @@ async function serveStatic(req, res, url) {
     return;
   }
 
-  const pathname = url.pathname === "/" ? "/index.html" : decodeURIComponent(url.pathname);
-  const requestedPath = normalize(join(rootDir, pathname));
-  if (relative(rootDir, requestedPath).startsWith("..")) {
-    sendText(res, 403, "Forbidden");
+  let pathname;
+  try {
+    pathname = url.pathname === "/" ? "/index.html" : decodeURIComponent(url.pathname);
+  } catch {
+    sendText(res, 400, "Invalid path");
     return;
   }
-
-  let filePath = requestedPath;
-  if (!existsSync(filePath)) {
+  const safeSegments = pathname.split("/").every((part) => !part.startsWith(".") && !part.includes("\\") && !part.includes("\0"));
+  const asset = pathname.startsWith("/assets/") &&
+    (publicAssetExtensions.has(extname(pathname).toLowerCase()) || pathname === "/assets/lucide.LICENSE");
+  if (!safeSegments || (!publicEntryFiles.has(pathname) && !asset)) {
     sendText(res, 404, "Not found");
     return;
   }
 
-  const fileStat = await stat(filePath);
-  if (fileStat.isDirectory()) {
-    filePath = join(filePath, "index.html");
+  let filePath;
+  try {
+    const publicRoot = await realpath(rootDir);
+    const requestedPath = normalize(join(publicRoot, pathname));
+    filePath = await realpath(requestedPath);
+    // Public-looking symlinks must not expose configuration, data, or source files.
+    if (filePath !== requestedPath || relative(publicRoot, filePath).startsWith("..") || !(await stat(filePath)).isFile()) {
+      sendText(res, 404, "Not found");
+      return;
+    }
+  } catch (error) {
+    if (!["ENOENT", "ENOTDIR", "EINVAL"].includes(error.code)) throw error;
+    sendText(res, 404, "Not found");
+    return;
   }
 
   res.writeHead(200, {
     "Content-Type": mimeTypes[extname(filePath)] || "application/octet-stream",
     "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
   });
 
   if (req.method === "HEAD") {
@@ -1490,7 +1564,7 @@ async function serveStatic(req, res, url) {
     return;
   }
 
-  createReadStream(filePath).pipe(res);
+  createReadStream(filePath).on("error", () => res.destroy()).pipe(res);
 }
 
 async function listAdminPushTokens() {
@@ -2353,10 +2427,10 @@ function removeExpiredClaims() {
 }
 
 function reserveSignupEmail(email) {
-  return reserveVerificationEmail(signupSendLimits, [[email, 3], ["all", 100]]);
+  return reserveRateLimit(signupSendLimits, [[email, 3], ["all", 100]]);
 }
 
-function reserveVerificationEmail(store, limits) {
+function reserveRateLimit(store, limits) {
   const now = Date.now();
   for (const [key, limit] of store) {
     if (limit.expiresAt <= now) store.delete(key);
@@ -2364,6 +2438,9 @@ function reserveVerificationEmail(store, limits) {
   for (const [key, maximum] of limits) {
     const limit = store.get(key);
     if (limit?.count >= maximum) return Math.ceil((limit.expiresAt - now) / 1000);
+  }
+  if (store.size + limits.filter(([key]) => !store.has(key)).length > 10000) {
+    return Math.max(1, Math.ceil((Math.min(...[...store.values()].map((limit) => limit.expiresAt)) - now) / 1000));
   }
   for (const [key] of limits) {
     const limit = store.get(key) || { count: 0, expiresAt: now + claimDurationMs };
@@ -2560,6 +2637,7 @@ async function createMemberSession(req, res, memberId) {
   setCookie(res, "vip_session", sessionToken, {
     maxAge: Math.floor(memberSessionDurationMs / 1000),
     httpOnly: true,
+    secure: productionMode,
     ...nativeCookieOptions(req),
   });
   return sessionToken;
@@ -2575,6 +2653,7 @@ async function forgetMemberSession(sessionToken) {
 }
 
 async function removeMemberSessions(memberId) {
+  claimSendLimits.delete(memberId);
   pendingEmailChanges.delete(memberId);
   pendingAccountDeletions.delete(memberId);
   for (const [sessionToken, session] of memberSessions.entries()) {
@@ -2600,7 +2679,26 @@ function requireAdmin(req) {
   const cookies = parseCookies(req);
   const sessionToken = cookies.vip_admin;
   const session = sessionToken ? adminSessions.get(sessionToken) : null;
+  if (session && session.expiresAt <= Date.now()) adminSessions.delete(sessionToken);
   return Boolean(session && session.expiresAt > Date.now());
+}
+
+function clientAddress(req) {
+  const normalizeAddress = (value) => {
+    try { return ipaddr.process(String(value || "").trim()).toNormalizedString(); } catch { return ""; }
+  };
+  if (process.env.RENDER === "true") {
+    // Render's public ingress passes through Cloudflare, which overwrites this header.
+    const edgeAddress = normalizeAddress(req.headers["cf-connecting-ip"]);
+    if (edgeAddress) return edgeAddress;
+  }
+  const trustedHops = Number(process.env.VIP_TRUST_PROXY_HOPS || (process.env.RENDER === "true" ? 1 : 0));
+  if (Number.isSafeInteger(trustedHops) && trustedHops > 0) {
+    const forwarded = String(req.headers["x-forwarded-for"] || "").split(",");
+    const address = normalizeAddress(forwarded.at(-trustedHops));
+    if (address) return address;
+  }
+  return normalizeAddress(req.socket.remoteAddress) || "unknown";
 }
 
 async function readJsonBody(req) {
@@ -2624,6 +2722,7 @@ function sendJson(res, statusCode, data) {
   res.writeHead(statusCode, {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
   });
   res.end(JSON.stringify(data));
 }
@@ -2682,7 +2781,7 @@ function setCookie(res, name, value, options = {}) {
 }
 
 function clearCookie(res, name) {
-  res.setHeader("Set-Cookie", `${name}=; Path=/; Max-Age=0; SameSite=Lax`);
+  res.setHeader("Set-Cookie", `${name}=; Path=/; Max-Age=0; SameSite=Lax${productionMode ? "; Secure" : ""}`);
 }
 
 function maskDestination(member, identity) {
@@ -2755,7 +2854,7 @@ function adminPassword() {
 }
 
 function showDevCodes() {
-  return process.env.NODE_ENV !== "production" && process.env.VIP_SHOW_CODES !== "false";
+  return !productionMode && process.env.VIP_SHOW_CODES !== "false";
 }
 
 function safeEqual(value, expected) {

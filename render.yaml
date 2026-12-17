@@ -6,6 +6,8 @@ services:
     buildCommand: npm ci --omit=dev && node --check server.mjs
     startCommand: node server.mjs
     envVars:
+      - key: NODE_ENV
+        value: production
       - key: HOST
         value: 0.0.0.0
       - key: VIP_ADMIN_PASSWORD
@@ -29,7 +31,7 @@ services:
       - key: APNS_BUNDLE_ID
         value: com.justcallmoe.vipapp
       - key: APNS_ENV
-        value: sandbox
+        value: production
       - key: APNS_PRIVATE_KEY_PATH
         sync: false
       - key: APNS_PRIVATE_KEY
