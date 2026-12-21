@@ -153,7 +153,7 @@ test("only admins can rename VIPs; names persist, existing sessions work, and ca
     const original = session.member;
     const path = `/api/admin/members/${encodeURIComponent(original.id)}`;
     const body = { firstName: "  Avery   Anne ", lastName: " de la Cruz ", updateCardName: true,
-      email: "should-not-change@example.com", status: "Paused", id: "different-id" };
+      status: "Paused", id: "different-id" };
     assert.equal((await request(path, { method: "PATCH", body })).status, 401);
     assert.equal((await request(path, { method: "PATCH", body, token: session.sessionToken })).status, 401);
     const login = await request("/api/admin/login", { method: "POST", body: { password: "local-feature-test" } });
@@ -183,7 +183,7 @@ test("only admins can rename VIPs; names persist, existing sessions work, and ca
   } finally { await server.close(); }
 });
 
-test("Supabase name edits patch all name columns without unrelated member changes", async (t) => {
+test("Supabase member edits patch names and email without unrelated member changes", async (t) => {
   const previousUrl = process.env.SUPABASE_URL;
   const previousKey = process.env.SUPABASE_SECRET_KEY;
   process.env.SUPABASE_URL = "https://database.example";
@@ -208,6 +208,9 @@ test("Supabase name edits patch all name columns without unrelated member change
   assert.deepEqual(calls[0].body, { first_name: patch.firstName, last_name: patch.lastName, name: patch.name });
   await db.updateMember("member-a", { ...patch, cardName: patch.name });
   assert.equal(calls[1].body.card_name, patch.name);
+  const emailEdit = await db.updateMember("member-a", { email: "corrected@example.com" });
+  assert.deepEqual(calls[2].body, { email: "corrected@example.com" });
+  assert.equal(emailEdit.email, "corrected@example.com");
 });
 
 test("announcements can omit buttons while existing linked messages keep their destinations", async () => {

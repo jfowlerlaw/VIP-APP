@@ -332,9 +332,9 @@ function addMemberRow(member, status = "Active", placement = "prepend") {
   pill.textContent = visibleStatus;
   pill.className = `status-pill ${statusClass(visibleStatus)}`;
   const editButton = row.querySelector("[data-edit-member]");
-  editButton.setAttribute("aria-label", `Edit name for ${name}`);
-  editButton.title = `Edit name for ${name}`;
-  editButton.addEventListener("click", () => editMemberName(member));
+  editButton.setAttribute("aria-label", `Edit member ${name}`);
+  editButton.title = `Edit member ${name}`;
+  editButton.addEventListener("click", () => editMember(member));
   row.querySelector("[data-preview-member-action]").addEventListener("click", () => previewCardName(member.cardName || name));
   row.querySelector("[data-delete-member]").addEventListener("click", () => deleteMember(row));
   if (placement === "append") {
@@ -367,18 +367,29 @@ function filterMembers() {
   });
 }
 
-function editMemberName(member) {
+function editMember(member) {
   if (!editMemberDialog || !editMemberForm || editMemberForm.getAttribute("aria-busy") === "true") return;
   editMemberForm.reset();
   editMemberForm.elements.namedItem("id").value = member.id;
   editMemberForm.elements.namedItem("firstName").value = member.firstName || "";
   editMemberForm.elements.namedItem("lastName").value = member.lastName || "";
   editMemberForm.elements.namedItem("updateCardName").checked = !member.cardName || member.cardName === displayMemberName(member);
+  editMemberForm.elements.namedItem("email").value = member.email || "";
+  editMemberForm.dataset.originalEmail = member.email || "";
+  syncMemberEmailNote();
   const contact = editMemberDialog.querySelector("[data-edit-member-contact]");
   if (contact) contact.textContent = member.email || displayMemberName(member);
   const error = editMemberForm.querySelector("[data-edit-member-error]");
   if (error) error.hidden = true;
   editMemberDialog.showModal();
+}
+
+function syncMemberEmailNote() {
+  if (!editMemberForm) return;
+  const email = editMemberForm.elements.namedItem("email").value.trim().toLowerCase();
+  const original = (editMemberForm.dataset.originalEmail || "").trim().toLowerCase();
+  const note = editMemberForm.querySelector("[data-edit-member-email-note]");
+  if (note) note.hidden = email === original;
 }
 
 function renderEvents(events) {
@@ -1050,6 +1061,8 @@ document.querySelectorAll("[data-close-dialog]").forEach((button) => {
 
 document.querySelector("[data-member-search]")?.addEventListener("input", filterMembers);
 
+editMemberForm?.elements.namedItem("email")?.addEventListener("input", syncMemberEmailNote);
+
 editMemberDialog?.addEventListener("cancel", (event) => {
   if (editMemberForm?.getAttribute("aria-busy") === "true") event.preventDefault();
 });
@@ -1061,16 +1074,19 @@ editMemberForm?.addEventListener("submit", async (event) => {
   const id = String(data.get("id") || "");
   const firstName = String(data.get("firstName") || "").trim();
   const lastName = String(data.get("lastName") || "").trim();
+  const email = String(data.get("email") || "").trim().toLowerCase();
+  const originalEmail = (editMemberForm.dataset.originalEmail || "").trim().toLowerCase();
   const errorMessage = editMemberForm.querySelector("[data-edit-member-error]");
   if (errorMessage) errorMessage.hidden = true;
   const controls = editMemberDialog.querySelectorAll("input, button");
   editMemberForm.setAttribute("aria-busy", "true");
   controls.forEach((control) => { control.disabled = true; });
   try {
-    if (!adminApiReady) throw new Error("Connect to the admin portal before saving name changes.");
+    if (!adminApiReady) throw new Error("Connect to the admin portal before saving member changes.");
     const result = await apiRequest(`/api/admin/members/${encodeURIComponent(id)}`, {
       method: "PATCH",
-      body: JSON.stringify({ firstName, lastName, updateCardName: data.get("updateCardName") === "on" }),
+      body: JSON.stringify({ firstName, lastName, updateCardName: data.get("updateCardName") === "on",
+        ...(email !== originalEmail ? { email } : {}) }),
     });
     const oldRow = [...memberTable.querySelectorAll("tr")].find((row) => row.dataset.memberId === id);
     const updatedRow = addMemberRow(result.member, result.member.status, "append");
@@ -1079,10 +1095,10 @@ editMemberForm?.addEventListener("submit", async (event) => {
     updatePreviewCard(result.member.cardName || result.member.name);
     window.lucide?.createIcons();
     editMemberDialog.close();
-    showToast("VIP name updated.");
+    showToast("VIP member updated.");
   } catch (error) {
     if (errorMessage) {
-      errorMessage.textContent = error.message || "VIP name could not be saved.";
+      errorMessage.textContent = error.message || "VIP member could not be saved.";
       errorMessage.hidden = false;
     }
   } finally {

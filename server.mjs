@@ -1079,24 +1079,61 @@ async function handleAdminApi(req, res, url) {
   if (req.method === "PATCH" && url.pathname.startsWith("/api/admin/members/")) {
     const id = decodeURIComponent(url.pathname.replace("/api/admin/members/", ""));
     const body = await readJsonBody(req);
-    const firstName = typeof body.firstName === "string" ? body.firstName.trim().replace(/\s+/g, " ") : "";
-    const lastName = typeof body.lastName === "string" ? body.lastName.trim().replace(/\s+/g, " ") : "";
-    if (!firstName || !lastName || firstName.length > 100 || lastName.length > 100) {
-      sendJson(res, 400, { message: "Enter a first and last name, each 100 characters or fewer." });
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      sendJson(res, 400, { message: "Enter valid member details." });
       return;
     }
-    const name = `${firstName} ${lastName}`;
-    const member = await vipDb.updateMember(id, {
-      firstName,
-      lastName,
-      name,
-      ...(body.updateCardName === true ? { cardName: name } : {}),
-    });
-    if (!member) {
-      sendJson(res, 404, { message: "Member not found." });
+    const patch = {};
+    if ("firstName" in body || "lastName" in body) {
+      const firstName = typeof body.firstName === "string" ? cleanMemberField(body.firstName) : "";
+      const lastName = typeof body.lastName === "string" ? cleanMemberField(body.lastName) : "";
+      if (!firstName || !lastName || firstName.length > 100 || lastName.length > 100) {
+        sendJson(res, 400, { message: "Enter a first and last name, each 100 characters or fewer." });
+        return;
+      }
+      const name = `${firstName} ${lastName}`;
+      Object.assign(patch, { firstName, lastName, name, ...(body.updateCardName === true ? { cardName: name } : {}) });
+    }
+    if ("email" in body) {
+      const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+      if (!validMemberEmail(email)) {
+        sendJson(res, 400, { message: "Enter a valid email address." });
+        return;
+      }
+      patch.email = email;
+    }
+    if (!Object.keys(patch).length) {
+      sendJson(res, 400, { message: "Enter a member name or email to update." });
       return;
     }
-    sendJson(res, 200, { member: publicMember(member) });
+    try {
+      const result = await withMemberWrite(async () => {
+        const current = await vipDb.getMemberById(id);
+        if (!current) return { status: 404, message: "Member not found." };
+        const emailChanged = "email" in patch && patch.email !== current.email.trim().toLowerCase();
+        if (emailChanged) {
+          if ((isReviewMember(current) && !patch.email.endsWith(".example")) || (!isReviewMember(current) && patch.email === reviewEmail)) {
+            return { status: 400, message: isReviewMember(current)
+              ? "Use an address ending in .example for the App Review sample account."
+              : "That email is reserved for App Review. Choose a different email address." };
+          }
+          if ((await vipDb.listMembers()).some((other) => other.id !== id && other.email.trim().toLowerCase() === patch.email)) {
+            return { status: 409, message: "That email is already connected to another VIP account." };
+          }
+        }
+        const member = await vipDb.updateMember(id, patch);
+        return member ? { member, emailChanged } : { status: 404, message: "Member not found." };
+      });
+      if (result.status) {
+        sendJson(res, result.status, { message: result.message });
+        return;
+      }
+      if (result.emailChanged) await removeMemberSessions(id);
+      sendJson(res, 200, { member: publicMember(result.member) });
+    } catch (error) {
+      if (error.status !== 409) throw error;
+      sendJson(res, 409, { message: "That email is already connected to another VIP account." });
+    }
     return;
   }
 

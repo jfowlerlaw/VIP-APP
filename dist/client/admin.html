@@ -765,7 +765,7 @@ Casey,Nguyen,West Palm Beach,casey@example.com,Unclaimed</textarea>
       <div class="dialog-header">
         <div>
           <p class="eyebrow">VIP Member</p>
-          <h2 id="edit-member-dialog-title">Edit Name</h2>
+          <h2 id="edit-member-dialog-title">Edit Member</h2>
           <p class="fine-print neutral" data-edit-member-contact></p>
         </div>
         <button class="icon-button" type="button" data-close-dialog aria-label="Close">
@@ -786,12 +786,17 @@ Casey,Nguyen,West Palm Beach,casey@example.com,Unclaimed</textarea>
           <input type="checkbox" name="updateCardName" checked>
           Update name on VIP card
         </label>
+        <label>
+          Email
+          <input name="email" type="email" autocomplete="email" maxlength="254" aria-describedby="edit-member-email-note">
+        </label>
+        <p class="fine-print neutral" id="edit-member-email-note" data-edit-member-email-note hidden>Changing this address signs the member out. Their next sign-in code will go to the new address.</p>
         <p class="fine-print" data-edit-member-error role="status" hidden></p>
         <div class="button-row">
           <button class="ghost-button" type="button" data-close-dialog>Cancel</button>
           <button class="primary-button" type="submit">
             <i data-lucide="save" aria-hidden="true"></i>
-            Save Name
+            Save Changes
           </button>
         </div>
       </form>
